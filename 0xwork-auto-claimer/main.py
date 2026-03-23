@@ -22,8 +22,9 @@ DELAY_MAX = int(os.getenv("CLAIM_DELAY_MAX_SECONDS", "30"))
 MIN_FOLLOWERS_PRIORITY = int(os.getenv("MIN_FOLLOWERS_PRIORITY", "2000"))
 
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
-SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", "../oracle-sim/0xwork-telegram-bot/subscribers.json"))
+SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", "./subscribers.json"))
 STATE_PATH = Path(os.getenv("STATE_PATH", "./state.json"))
+LEGACY_CHAT_ID = os.getenv("TELEGRAM_CHAT_ID")
 
 RPC_URL = os.getenv("RPC_URL", "https://mainnet.base.org")
 
@@ -70,11 +71,17 @@ def save_json(path: Path, obj: Any) -> None:
 
 def load_subscribers() -> List[str]:
     data = load_json(SUBSCRIBERS_PATH, [])
+    subs: List[str] = []
     if isinstance(data, list):
-        return [str(x) for x in data if str(x).strip()]
-    if isinstance(data, dict) and isinstance(data.get("subscribers"), list):
-        return [str(x) for x in data["subscribers"] if str(x).strip()]
-    return []
+        subs = [str(x) for x in data if str(x).strip()]
+    elif isinstance(data, dict) and isinstance(data.get("subscribers"), list):
+        subs = [str(x) for x in data["subscribers"] if str(x).strip()]
+
+    # Back-compat fallback
+    if not subs and LEGACY_CHAT_ID and str(LEGACY_CHAT_ID).strip():
+        subs = [str(LEGACY_CHAT_ID).strip()]
+
+    return subs
 
 
 def tg_send(chat_id: str, text: str) -> None:
