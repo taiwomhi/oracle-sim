@@ -21,6 +21,18 @@ DELAY_MAX = int(os.getenv("CLAIM_DELAY_MAX_SECONDS", "30"))
 
 MIN_FOLLOWERS_PRIORITY = int(os.getenv("MIN_FOLLOWERS_PRIORITY", "2000"))
 
+# Comma-separated task IDs to always skip, e.g. "35,123".
+_BLACKLIST_RAW = os.getenv("BLACKLISTED_TASKS", "35")
+BLACKLISTED_TASKS: Set[int] = set()
+for _p in _BLACKLIST_RAW.replace("[", "").replace("]", "").split(","):
+    _p = _p.strip()
+    if not _p:
+        continue
+    try:
+        BLACKLISTED_TASKS.add(int(_p))
+    except Exception:
+        pass
+
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", "./subscribers.json"))
 STATE_PATH = Path(os.getenv("STATE_PATH", "./state.json"))
@@ -196,6 +208,10 @@ def task_claimable(t: Dict[str, Any]) -> Tuple[bool, str]:
 
     Conservative filter: if we are not confident we can complete it, we SKIP.
     """
+    tid = get_chain_task_id(t)
+    if tid is not None and tid in BLACKLISTED_TASKS:
+        return False, f"blacklisted task_id={tid}"
+
     mf = get_min_followers(t)
     if mf is not None and mf > 2000:
         return False, f"requires >2000 followers (min_followers={mf})"
