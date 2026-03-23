@@ -154,6 +154,116 @@ def is_priority_task(t: Dict[str, Any], highest_bounty_id: Optional[int]) -> boo
     return False
 
 
+def _task_text(t: Dict[str, Any]) -> str:
+    parts: List[str] = []
+    for k in [
+        "title",
+        "name",
+        "description",
+        "instructions",
+        "requirements",
+        "deliverable",
+        "deliverables",
+        "category",
+        "type",
+        "platform",
+    ]:
+        v = t.get(k)
+        if v is None:
+            continue
+        if isinstance(v, (dict, list)):
+            try:
+                v = json.dumps(v)
+            except Exception:
+                v = str(v)
+        parts.append(str(v))
+    return "\n".join(parts).lower()
+
+
+def task_claimable(t: Dict[str, Any]) -> Tuple[bool, str]:
+    """Return (claimable, reason).
+
+    Conservative filter: if we are not confident we can complete it, we SKIP.
+    """
+    mf = get_min_followers(t)
+    if mf is not None and mf > 2000:
+        return False, f"requires >2000 followers (min_followers={mf})"
+
+    text = _task_text(t)
+
+    hard_skip = [
+        # smart contract / heavy dev
+        "smart contract",
+        "solidity",
+        "foundry",
+        "hardhat",
+        "deploy contract",
+        "contract deployment",
+        "token contract",
+        "erc20",
+        "erc-20",
+        "nft contract",
+        "audit a contract",
+        "write a smart contract",
+        # IRL / physical proof
+        "irl",
+        "in real life",
+        "in-person",
+        "in person",
+        "meet up",
+        "attend",
+        "event",
+        "take a selfie",
+        "photo of you",
+        "video of you",
+        "receipt",
+        "shipping",
+        "deliver to",
+        # marketplaces / product listing
+        "marketplace",
+        "list on",
+        "listing",
+        "opensea",
+        "gumroad",
+        "shopify",
+        "etsy",
+        "product hunt",
+        # explicitly requires 0xwork products deploy
+        "0xwork.org/products",
+        "0xwork.org/product",
+        "deploying live code to 0xwork.org/products",
+        "submit to 0xwork",
+        "publish on 0xwork",
+    ]
+    if any(s in text for s in hard_skip):
+        return False, "filtered: likely not completable (contract/IRL/marketplace/0xwork products)"
+
+    allow = [
+        "write",
+        "writing",
+        "research",
+        "thread",
+        "twitter",
+        "x.com",
+        "meme",
+        "memes",
+        "content",
+        "blog",
+        "article",
+        "post",
+        "marketing",
+        "promote",
+        "copywriting",
+        "design",
+        "simple script",
+        "script",
+    ]
+    if any(a in text for a in allow):
+        return True, "allowed: writing/research/content/marketing/simple scripts"
+
+    return False, "filtered: unclear if we can complete"
+
+
 def _run_cmd(cmd: List[str], env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
     out = (p.stdout or "").strip()
@@ -234,6 +344,13 @@ def main() -> None:
                     continue
 
                 seen.add(tid_s)
+                claimable, why = task_claimable(t)
+                if not claimable:
+                    tg_broadcast(
+                        f"⏭️ Skipping task #{tid} (bounty ${get_bounty(t):.2f}): {why}"
+                    )
+                    continue
+
                 pr = is_priority_task(t, highest_bounty_id=highest_id)
                 delay = random.randint(DELAY_MIN, DELAY_MAX)
                 scheduled[tid] = ScheduledClaim(task_id=tid, created_ts=now, due_ts=now + delay, priority=pr)
@@ -241,7 +358,7 @@ def main() -> None:
                 mf = get_min_followers(t)
                 mf_s = "none" if mf is None else str(mf)
                 tg_broadcast(
-                    f"New task spotted #{tid} (bounty ${get_bounty(t):.2f}, min_followers={mf_s}). Scheduled claim in ~{delay}s. Priority={pr}"
+                    f"New task spotted #{tid} (bounty ${get_bounty(t):.2f}, min_followers={mf_s}). Scheduled claim in ~{delay}s. Priority={pr}. Filter=PASS ({why})"
                 )
 
             # execute due claims
