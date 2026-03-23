@@ -145,12 +145,23 @@ def get_min_followers(t: Dict[str, Any]) -> Optional[int]:
 
 
 def is_priority_task(t: Dict[str, Any], highest_bounty_id: Optional[int]) -> bool:
+    """Priority is only possible for tasks that pass the followers filter.
+
+    - Never treat a task as priority if min_followers > MIN_FOLLOWERS_PRIORITY.
+    - Highest-bounty priority only applies when the followers requirement is within limit.
+    """
     tid = get_chain_task_id(t)
     mf = get_min_followers(t)
-    if mf is None or mf <= MIN_FOLLOWERS_PRIORITY:
-        return True
+
+    # If followers requirement is known and exceeds limit, it's not priority.
+    if mf is not None and mf > MIN_FOLLOWERS_PRIORITY:
+        return False
+
+    # Within followers limit (or unknown), priority if it's the highest bounty.
     if highest_bounty_id is not None and tid == highest_bounty_id:
         return True
+
+    # Otherwise it's still a claimable task (handled by task_claimable), but not priority.
     return False
 
 
