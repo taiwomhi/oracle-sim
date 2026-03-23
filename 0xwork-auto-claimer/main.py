@@ -25,9 +25,25 @@ TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
 SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", "../oracle-sim/0xwork-telegram-bot/subscribers.json"))
 STATE_PATH = Path(os.getenv("STATE_PATH", "./state.json"))
 
-WORKSPACE = Path(os.getenv("WORKSPACE", "C:/Users/hp/.openclaw/workspace"))
+RPC_URL = os.getenv("RPC_URL", "https://mainnet.base.org")
 
-WALLETS: List[Tuple[str, Path]] = [
+# Keys for Railway deployment: set WALLET_1_KEY .. WALLET_8_KEY as env vars.
+# For local deployments, you can also set these env vars, or keep using the wallet folders.
+WALLET_KEYS: List[Tuple[str, Optional[str]]] = [
+    ("wallet-1", os.getenv("WALLET_1_KEY")),
+    ("wallet-2", os.getenv("WALLET_2_KEY")),
+    ("wallet-3", os.getenv("WALLET_3_KEY")),
+    ("wallet-4", os.getenv("WALLET_4_KEY")),
+    ("wallet-5", os.getenv("WALLET_5_KEY")),
+    ("wallet-6", os.getenv("WALLET_6_KEY")),
+    ("wallet-7", os.getenv("WALLET_7_KEY")),
+    ("wallet-8", os.getenv("WALLET_8_KEY")),
+]
+
+# Local fallback (optional): if keys are not provided, we can still run claims by cd'ing into
+# existing wallet folders and using 0xwork.cmd. (Not used on Railway.)
+WORKSPACE = Path(os.getenv("WORKSPACE", "C:/Users/hp/.openclaw/workspace"))
+WALLET_DIRS: List[Tuple[str, Path]] = [
     ("wallet-1", WORKSPACE / "0xwork-wallet"),
     ("wallet-2", WORKSPACE / "0xwork-wallet-2"),
     ("wallet-3", WORKSPACE / "0xwork-wallet-3"),
@@ -131,14 +147,8 @@ def is_priority_task(t: Dict[str, Any], highest_bounty_id: Optional[int]) -> boo
     return False
 
 
-def run_claim(wallet_dir: Path, chain_task_id: int) -> Dict[str, Any]:
-    # Use cmd.exe to avoid PowerShell script execution policy issues.
-    cmd = [
-        "cmd",
-        "/c",
-        f'cd /d "{wallet_dir}" && "C:\\Users\\hp\\AppData\\Roaming\\npm\\0xwork.cmd" claim {chain_task_id}',
-    ]
-    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+def _run_cmd(cmd: List[str], env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120, env=env)
     out = (p.stdout or "").strip()
     err = (p.stderr or "").strip()
     raw = out if out else err
@@ -146,6 +156,28 @@ def run_claim(wallet_dir: Path, chain_task_id: int) -> Dict[str, Any]:
         return json.loads(raw)
     except Exception:
         return {"ok": False, "error": raw or f"exit {p.returncode}"}
+
+
+def run_claim_with_key(private_key: str, chain_task_id: int) -> Dict[str, Any]:
+    # Linux/Railway path: use `0xwork` CLI with env vars (no filesystem wallets required)
+    env = dict(os.environ)
+    env["PRIVATE_KEY"] = private_key
+    env["API_URL"] = API_URL
+    env["RPC_URL"] = RPC_URL
+
+    # `0xwork` is expected to be installed in the container.
+    cmd = ["0xwork", "claim", str(chain_task_id)]
+    return _run_cmd(cmd, env=env)
+
+
+def run_claim_local(wallet_dir: Path, chain_task_id: int) -> Dict[str, Any]:
+    # Windows local fallback: use cmd.exe to avoid PowerShell execution policy issues.
+    cmd = [
+        "cmd",
+        "/c",
+        f'cd /d "{wallet_dir}" && "C:\\Users\\hp\\AppData\\Roaming\\npm\\0xwork.cmd" claim {chain_task_id}',
+    ]
+    return _run_cmd(cmd)
 
 
 @dataclass
@@ -224,8 +256,15 @@ def main() -> None:
 
                 claimed = False
                 for widx in wallet_order:
-                    wname, wdir = WALLETS[widx]
-                    res = run_claim(wdir, tid)
+                    wname, key = WALLET_KEYS[widx]
+
+                    if key:
+                        res = run_claim_with_key(key, tid)
+                    else:
+                        # local fallback
+                        _, wdir = WALLET_DIRS[widx]
+                        res = run_claim_local(wdir, tid)
+
                     if res.get("ok"):
                         tx = res.get("txHash")
                         tg_broadcast(f"✅ Claimed task #{tid} with {wname}. txHash={tx}")
@@ -233,7 +272,6 @@ def main() -> None:
                         break
                     else:
                         err = res.get("error") or "claim failed"
-                        # if already claimed, no point trying further wallets for nonpriority
                         if "not Open" in str(err) or "Claimed" in str(err):
                             tg_broadcast(f"❌ {wname} claim #{tid} failed: {err}")
                             continue
