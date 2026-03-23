@@ -184,7 +184,10 @@ def _handle_command(chat_id: str, text: str, subs: Set[str]) -> Optional[str]:
         if chat_id not in subs:
             subs.add(chat_id)
             _save_subscribers(subs)
-        return "Subscribed. You'll receive new 0xWork task alerts here.\n\nCommands: /tasks, /stop"
+        return (
+            "Subscribed. You'll receive new 0xWork task alerts here.\n\n"
+            "Commands: /tasks, /stop, /subs, /whoami"
+        )
 
     if cmd == "/stop":
         if chat_id in subs:
@@ -195,6 +198,12 @@ def _handle_command(chat_id: str, text: str, subs: Set[str]) -> Optional[str]:
     if cmd == "/tasks":
         msg, _ = _summarize_open_tasks(limit=10)
         return msg
+
+    if cmd == "/subs":
+        return f"Subscribers: {len(subs)}"
+
+    if cmd == "/whoami":
+        return f"chat_id={chat_id} · subscribed={chat_id in subs}"
 
     return None
 
@@ -253,6 +262,11 @@ def main() -> None:
         if now >= next_task_check:
             next_task_check = now + POLL_SECONDS
             try:
+                # refresh subscribers from disk (so all subscribers get broadcasts even after restart)
+                subs = _load_subscribers()
+                if LEGACY_CHAT_ID:
+                    subs.add(str(LEGACY_CHAT_ID))
+
                 new_tasks: List[Dict[str, Any]] = []
 
                 for cat in CATEGORIES:
