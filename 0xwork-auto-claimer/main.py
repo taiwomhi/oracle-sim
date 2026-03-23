@@ -191,8 +191,40 @@ def task_claimable(t: Dict[str, Any]) -> Tuple[bool, str]:
 
     text = _task_text(t)
 
-    hard_skip = [
-        # smart contract / heavy dev
+    # Always skip tasks that require deploying to 0xwork product pages
+    if any(
+        s in text
+        for s in [
+            "0xwork.org/products",
+            "0xwork.org/product",
+            "deploying live code to 0xwork.org/products",
+            "publish on 0xwork.org/products",
+        ]
+    ):
+        return False, "requires deployment to 0xwork.org/products"
+
+    # Keep skipping IRL/physical proof tasks
+    irl_skip = [
+        "irl",
+        "in real life",
+        "in-person",
+        "in person",
+        "meet up",
+        "attend",
+        "event",
+        "take a selfie",
+        "selfie",
+        "photo of you",
+        "video of you",
+        "receipt",
+        "shipping",
+        "deliver to",
+    ]
+    if any(s in text for s in irl_skip):
+        return False, "requires IRL/physical proof"
+
+    # Smart contract deployment tasks: attempt only "simple" ones (ERC20/basic contracts)
+    contract_markers = [
         "smart contract",
         "solidity",
         "foundry",
@@ -202,41 +234,35 @@ def task_claimable(t: Dict[str, Any]) -> Tuple[bool, str]:
         "token contract",
         "erc20",
         "erc-20",
-        "nft contract",
-        "audit a contract",
         "write a smart contract",
-        # IRL / physical proof
-        "irl",
-        "in real life",
-        "in-person",
-        "in person",
-        "meet up",
-        "attend",
-        "event",
-        "take a selfie",
-        "photo of you",
-        "video of you",
-        "receipt",
-        "shipping",
-        "deliver to",
-        # marketplaces / product listing
-        "marketplace",
-        "list on",
-        "listing",
-        "opensea",
-        "gumroad",
-        "shopify",
-        "etsy",
-        "product hunt",
-        # explicitly requires 0xwork products deploy
-        "0xwork.org/products",
-        "0xwork.org/product",
-        "deploying live code to 0xwork.org/products",
-        "submit to 0xwork",
-        "publish on 0xwork",
+        "deploy an erc20",
     ]
-    if any(s in text for s in hard_skip):
-        return False, "filtered: likely not completable (contract/IRL/marketplace/0xwork products)"
+    complex_contract_markers = [
+        "audit",
+        "defi",
+        "lending",
+        "dex",
+        "amm",
+        "bridge",
+        "cross-chain",
+        "upgradeable",
+        "proxy",
+        "diamond",
+        "governance",
+        "staking",
+        "vault",
+        "oracle",
+        "zk",
+        "merkle",
+        "multisig",
+        "timelock",
+    ]
+    if any(s in text for s in contract_markers):
+        if any(s in text for s in complex_contract_markers):
+            return False, "smart contract task looks complex (skipping)"
+        if any(s in text for s in ["erc20", "erc-20", "basic", "simple"]):
+            return True, "allowed: simple smart contract deployment (erc20/basic)"
+        return False, "smart contract task but not clearly simple (skipping)"
 
     allow = [
         "write",
@@ -257,6 +283,15 @@ def task_claimable(t: Dict[str, Any]) -> Tuple[bool, str]:
         "design",
         "simple script",
         "script",
+        # marketplace/listing tasks are now allowed (as requested)
+        "marketplace",
+        "list on",
+        "listing",
+        "opensea",
+        "gumroad",
+        "shopify",
+        "etsy",
+        "product hunt",
     ]
     if any(a in text for a in allow):
         return True, "allowed: writing/research/content/marketing/simple scripts"
