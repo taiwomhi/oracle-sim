@@ -260,22 +260,41 @@ async def _fetch_user_reserves(first_users: int = 200, reserves_per_user: int = 
 
 
 @app.get("/aave/radar")
-async def aave_radar(threshold: float = 1.15, limit: int = 50):
+async def aave_radar(
+    threshold: float = 1.15,
+    limit: int = 50,
+    shockAsset: str | None = None,
+    shockPct: float = 0.0,
+):
     """Compute an approximate HF using subgraph reserves.
 
     This subgraph variant doesn't expose user-level healthFactor/collateralBalanceUSD.
     We approximate:
       collateralUsd = sum(collateral-enabled aToken balances * reserveUSDPrice)
       debtUsd       = sum(totalDebt * reserveUSDPrice)
-      healthFactor  = collateralUsd / max(debtUsd, eps)
+      healthFactor  = collateralAdjUsd / max(debtUsd, eps)
 
-    It's not the exact Aave on-chain health factor (which uses liquidation thresholds),
-    but it's a useful liquidation *radar* for an MVP.
+    Optional oracle shock:
+      - shockAsset: symbol to shock (e.g. "ETH")
+      - shockPct: percent change as a decimal (e.g. -0.15 for -15%)
+
+    This lets the frontend simulate oracle moves and recompute liquidation risk.
     """
 
     users = await _fetch_user_reserves(first_users=250, reserves_per_user=30)
 
+    shock_sym = (shockAsset or "").upper().strip() if shockAsset else None
+    # Safety clamp: never allow a shock beyond [-95%, +300%]
+    shock_mult = 1.0 + float(shockPct or 0.0)
+    shock_mult = max(0.05, min(4.0, shock_mult))
+
     items = []
+
+    total_collateral_usd = 0.0
+    total_debt_usd = 0.0
+    liquidation_count = 0
+    below_threshold_count = 0
+
     for u in users:
         reserves = u.get("reserves") or []
         col_usd = 0.0
@@ -286,6 +305,9 @@ async def aave_radar(threshold: float = 1.15, limit: int = 50):
             rv = r.get("reserve") or {}
             decimals = int(rv.get("decimals") or 18)
             price_e8 = _bi((rv.get("price") or {}).get("priceInEth"))
+            sym = (rv.get("symbol") or "").upper()
+            if shock_sym and sym == shock_sym and price_e8 > 0:
+                price_e8 = int(price_e8 * shock_mult)
             lt = _lt_factor(rv.get("reserveLiquidationThreshold"))
 
             a_bal = _bi(r.get("currentATokenBalance"))
@@ -300,7 +322,17 @@ async def aave_radar(threshold: float = 1.15, limit: int = 50):
 
         if debt_usd <= 0:
             continue
+
+        total_collateral_usd += col_usd
+        total_debt_usd += debt_usd
+
         hf = col_adj_usd / max(debt_usd, 1e-9)
+
+        if hf < 1.0:
+            liquidation_count += 1
+        if hf < threshold:
+            below_threshold_count += 1
+
         if hf >= threshold:
             continue
 
@@ -313,7 +345,27 @@ async def aave_radar(threshold: float = 1.15, limit: int = 50):
         })
 
     items.sort(key=lambda x: x["healthFactor"])
-    return {"ok": True, "threshold": threshold, "items": items[:limit], "ts": int(time.time())}
+
+    return {
+        "ok": True,
+        "threshold": threshold,
+        "items": items[:limit],
+        "totals": {
+            "usersAnalyzed": len(users),
+            "totalCollateralUsd": float(total_collateral_usd),
+            "totalDebtUsd": float(total_debt_usd),
+            "belowThreshold": int(below_threshold_count),
+            "liquidations": int(liquidation_count),
+        },
+        "shock": {
+            "asset": shock_sym,
+            "pct": float(shockPct or 0.0),
+            "mult": float(shock_mult),
+        }
+        if shock_sym
+        else None,
+        "ts": int(time.time()),
+    }
 
 
 @app.get("/aave/wallet/{address}")

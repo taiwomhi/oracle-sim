@@ -163,6 +163,10 @@ function SafePositionReadout({ PX }: { PX: Record<PriceSym, number> }) {
     { d: 30, drop: 0.25, maxLtv: 0.4 },
   ]
 
+  const approxLt = 0.8
+  const hfNow = debt > 0 ? (colUsd * approxLt) / debt : 999
+  const hfEthDrop10 = debt > 0 ? hfNow * 0.9 : 999
+
   const dangerPct = Math.max(0, Math.min(100, (debt && colUsd ? (debt / colUsd) * 100 : 0)))
   const safePct = 50
 
@@ -170,6 +174,9 @@ function SafePositionReadout({ PX }: { PX: Record<PriceSym, number> }) {
     <>
       <div className="stat-box" style={{ marginBottom: 12 }}>
         <div className="sb-lbl">DANGER ZONE vs SAFE ZONE</div>
+        <div className="sb-sub" style={{ marginTop: 6 }}>
+          If {asset} drops 10% → est. HF becomes <span style={{ fontFamily: "'JetBrains Mono',monospace", color: hfEthDrop10 < 1.1 ? 'var(--orange)' : 'var(--green)' }}>{hfEthDrop10 === 999 ? '—' : hfEthDrop10.toFixed(3)}</span>
+        </div>
         <div style={{ marginTop: 8 }}>
           <div style={{ height: 10, borderRadius: 6, overflow: 'hidden', background: 'rgba(255,255,255,0.08)' }}>
             <div style={{ width: `${safePct}%`, height: '100%', background: 'rgba(0,230,118,0.25)' }} />
@@ -217,13 +224,17 @@ function SafePositionReadout({ PX }: { PX: Record<PriceSym, number> }) {
 }
 
 export default function App() {
-  // Scroll + dots
+  // Scroll container (kept for layout)
   const scrollWrapRef = useRef<HTMLDivElement | null>(null)
-  const [activeSection, setActiveSection] = useState(0)
 
   // Prices (topbar)
   const [PX, setPX] = useState<Record<PriceSym, number>>({ BTC: 85000, ETH: 3200, SOL: 150 })
   const [PP, setPP] = useState<Record<PriceSym, number>>({ BTC: 85000, ETH: 3200, SOL: 150 })
+  const [PM, setPM] = useState<Record<PriceSym, { conf?: number; publishTime?: number; stale: boolean }>>({
+    BTC: { stale: false },
+    ETH: { stale: false },
+    SOL: { stale: false },
+  })
 
   // Wallets and pagination (radar)
   const [allWallets, setAllWallets] = useState<WalletRow[]>([])
@@ -245,9 +256,17 @@ export default function App() {
     time: string
     alertClass: string
     alertText: string
+    hf?: number
+    dropToLiqPct?: number
   }>(null)
 
-  const sectionsCount = 3
+  // (nav sections count removed)
+
+  // Oracle shock simulator
+  const [shockAsset, setShockAsset] = useState<PriceSym>('ETH')
+  const [shockPct, setShockPct] = useState(-0.15)
+  const [shockEnabled, setShockEnabled] = useState(false)
+  const [radarTotals, setRadarTotals] = useState<null | { usersAnalyzed: number; liquidations: number; belowThreshold: number; totalCollateralUsd: number }>(null)
 
   const slice = useMemo(() => {
     const start = (page - 1) * PER_PAGE
@@ -274,24 +293,13 @@ export default function App() {
     return d.toLocaleTimeString('en-US', { hour12: false })
   }, [allWallets])
 
-  const scrollToIndex = useCallback((i: number) => {
-    const sw = scrollWrapRef.current
-    if (!sw) return
-    sw.scrollTo({ top: i * (window.innerHeight - 60), behavior: 'smooth' })
-  }, [])
+  const shockLabel = useMemo(() => {
+    const pct = shockPct * 100
+    const s = pct >= 0 ? `+${pct.toFixed(0)}%` : `${pct.toFixed(0)}%`
+    return `${shockAsset} ${s}`
+  }, [shockAsset, shockPct])
 
-  useEffect(() => {
-    const sw = scrollWrapRef.current
-    if (!sw) return
-
-    const onScroll = () => {
-      const idx = Math.round(sw.scrollTop / (window.innerHeight - 60))
-      setActiveSection(Math.max(0, Math.min(sectionsCount - 1, idx)))
-    }
-
-    sw.addEventListener('scroll', onScroll)
-    return () => sw.removeEventListener('scroll', onScroll)
-  }, [])
+  // (Nav dots removed; keep scroll container without section tracking)
 
   const API = (import.meta as any).env?.VITE_API_URL || 'https://considerate-success-production-8c54.up.railway.app'
 
@@ -311,6 +319,18 @@ export default function App() {
         })
         return next
       })
+
+      setPM((prev) => {
+        const next = { ...prev }
+        const now = Math.floor(Date.now() / 1000)
+        ;(['BTC', 'ETH', 'SOL'] as PriceSym[]).forEach((s) => {
+          const row = p[s]
+          const pub = row?.publishTime != null ? Number(row.publishTime) : undefined
+          const stale = pub != null ? now - pub > 60 : false
+          next[s] = { conf: row?.conf != null ? Number(row.conf) : undefined, publishTime: pub, stale }
+        })
+        return next
+      })
     } catch {
       // fallback: tiny random walk
       setPP((prev) => ({ ...prev, ...PX }))
@@ -321,8 +341,9 @@ export default function App() {
         })
         return next
       })
+      setPM((prev) => ({ ...prev, BTC: { ...prev.BTC, stale: true }, ETH: { ...prev.ETH, stale: true }, SOL: { ...prev.SOL, stale: true } }))
     }
-  }, [PX])
+  }, [PX, API])
 
   useEffect(() => {
     fetchPrices()
@@ -333,9 +354,19 @@ export default function App() {
   // Wallets (real Aave V3 Base data via our API)
   const rebuildWallets = useCallback(async () => {
     try {
-      const r = await fetch(`${API}/aave/radar?threshold=1.15&limit=50`)
+      const shockQ = shockEnabled ? `&shockAsset=${encodeURIComponent(shockAsset)}&shockPct=${encodeURIComponent(String(shockPct))}` : ''
+      const r = await fetch(`${API}/aave/radar?threshold=1.15&limit=50${shockQ}`)
       const d = await r.json()
       const items = (d.items || []) as Array<{ wallet: string; healthFactor: number; collateralUsd: number; debtUsd: number }>
+
+      if (d?.totals) {
+        setRadarTotals({
+          usersAnalyzed: Number(d.totals.usersAnalyzed || 0),
+          liquidations: Number(d.totals.liquidations || 0),
+          belowThreshold: Number(d.totals.belowThreshold || 0),
+          totalCollateralUsd: Number(d.totals.totalCollateralUsd || 0),
+        })
+      }
 
       const wallets: WalletRow[] = items
         .map((it) => {
@@ -359,7 +390,7 @@ export default function App() {
     } catch {
       // If the subgraph is temporarily unavailable, keep last state.
     }
-  }, [API, PX.ETH])
+  }, [API, PX.ETH, shockAsset, shockPct, shockEnabled])
 
   useEffect(() => {
     rebuildWallets()
@@ -414,6 +445,8 @@ export default function App() {
         alertText = '⚠ HIGH RISK: Health Factor close to liquidation. Consider reducing exposure.'
       }
 
+      const dropToLiqPct = hf > 1 ? Math.max(0, Math.min(95, (1 - 1 / hf) * 100)) : 0
+
       setResult({
         short: shortAddr(addr),
         ts: new Date().toLocaleTimeString('en-US', { hour12: false }),
@@ -423,10 +456,12 @@ export default function App() {
         gauge: { widthPct: score, background: gaugeBg },
         collateral: fmtUsd(Number.isFinite(col) ? col : 0, 0),
         debt: fmtUsd(Number.isFinite(debt) ? debt : 0, 0),
-        liq: '—',
+        liq: dropToLiqPct ? `~${dropToLiqPct.toFixed(1)}% price drop` : '—',
         time,
         alertClass,
         alertText,
+        hf,
+        dropToLiqPct,
       })
     } catch {
       setResult({
@@ -461,11 +496,24 @@ export default function App() {
     const priceText = price >= 1000 ? '$' + price.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '$' + price.toFixed(2)
     const chgText = (chg >= 0 ? '+' : '') + chg.toFixed(3) + '%'
 
+    const meta = PM[sym]
+    const badge = meta?.stale ? 'STALE' : 'LIVE'
+    const badgeClass = meta?.stale ? 'pc-badge stale' : 'pc-badge live'
+    const conf = meta?.conf
+    const pub = meta?.publishTime
+
     return (
       <div className="price-chip">
-        <div className="pc-sym">{sym}</div>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div className="pc-sym">{sym}</div>
+          <div className={badgeClass}>{badge}</div>
+        </div>
         <div className="pc-price">{priceText}</div>
         <div className={'pc-chg ' + (chg >= 0 ? 'up' : 'dn')}>{chgText}</div>
+        <div className="pc-proof">
+          <span>conf: {conf != null ? (price > 0 ? ((conf / price) * 100).toFixed(3) : '—') + '%' : '—'}</span>
+          <span>pub: {pub ? new Date(pub * 1000).toLocaleTimeString('en-US', { hour12: false }) : '—'}</span>
+        </div>
       </div>
     )
   }
@@ -497,31 +545,13 @@ export default function App() {
         </div>
       </div>
 
-      {/* NAV DOTS */}
-      <div className="nav-dots">
-        {[0, 1, 2].map((i) => (
-          <div
-            key={i}
-            className={'nav-dot ' + (activeSection === i ? 'active' : '')}
-            onClick={() => scrollToIndex(i)}
-            title={i === 0 ? 'Liquidation Radar' : i === 1 ? 'Wallet Checker' : 'Risk Stats'}
-          />
-        ))}
-      </div>
-
-      {/* SCROLL HINT */}
-      <div className="scroll-hint" id="scroll-hint" style={{ opacity: activeSection === sectionsCount - 1 ? 0 : 1 }}>
-        <div className="scroll-hint-arrow">↓</div>
-        <span>SCROLL</span>
-      </div>
+      {/* NAV DOTS removed */}
 
       {/* SCROLL CONTAINER */}
       <div className="scroll-wrap" id="scroll-wrap" ref={scrollWrapRef}>
         {/* SECTION 1 */}
         <div className="section" id="sec-radar">
-          <div className="sec-eyebrow">
-            <span />SECTION 01<span />
-          </div>
+          {/* SECTION label removed */}
           <div className="sec-title">
             🔴 Live Liquidation <em style={{ color: 'var(--blue)' }}>Radar</em>
           </div>
@@ -551,6 +581,11 @@ export default function App() {
               </div>
 
               <div className="feed-rows-wrap" id="feed-rows">
+                {slice.length === 0 ? (
+                  <div style={{ padding: 18, color: 'var(--t3)', fontSize: 12 }}>
+                    No critical wallets found right now. Try the Oracle Shock Simulator to stress-test.
+                  </div>
+                ) : null}
                 {slice.map((w) => {
                   const r = riskFromHF(w.h)
                   return (
@@ -600,24 +635,80 @@ export default function App() {
 
             {/* Sidebar */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: 14, minHeight: 0 }}>
-              <div className="card" style={{ ['--c-top' as any]: 'linear-gradient(90deg,var(--purple),var(--blue))', padding: 18, flex: 1 }}>
+              <div className="card" style={{ ['--c-top' as any]: 'linear-gradient(90deg,var(--purple),var(--blue))', padding: 18 }}>
                 <div style={{ fontSize: 9, letterSpacing: '0.2em', color: 'var(--t3)', marginBottom: 10 }}>PROTOCOL STATS</div>
                 <div style={{ fontSize: 11, color: 'var(--t2)', lineHeight: 2.2 }}>
-                  Total collateral: <span style={{ color: 'var(--t1)', fontFamily: "'JetBrains Mono',monospace" }}>$2.4B</span>
+                  Total collateral:{' '}
+                  <span style={{ color: 'var(--t1)', fontFamily: "'JetBrains Mono',monospace" }}>
+                    {radarTotals?.totalCollateralUsd ? fmtUsd(radarTotals.totalCollateralUsd, 0) : '$—'}
+                  </span>
                   <br />
-                  At-risk value: <span style={{ color: 'var(--orange)', fontFamily: "'JetBrains Mono',monospace" }} id="sidebar-atrisk">
+                  At-risk value:{' '}
+                  <span style={{ color: 'var(--orange)', fontFamily: "'JetBrains Mono',monospace" }} id="sidebar-atrisk">
                     {atRiskStr}
                   </span>
                   <br />
                   Critical wallets:{' '}
                   <span style={{ color: 'var(--red)', fontFamily: "'JetBrains Mono',monospace" }} id="sidebar-crit">
-                    {critCount} wallets
+                    {critCount === 0 ? 'No critical wallets found' : `${critCount} wallets`}
                   </span>
                   <br />
                   Last updated:{' '}
                   <span style={{ color: 'var(--t3)', fontFamily: "'JetBrains Mono',monospace" }} id="sidebar-time">
                     {sidebarTime}
                   </span>
+                </div>
+              </div>
+
+              <div className="card" style={{ ['--c-top' as any]: 'linear-gradient(90deg,var(--cyan),var(--blue))', padding: 18 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
+                  <div style={{ fontSize: 9, letterSpacing: '0.2em', color: 'var(--t3)' }}>ORACLE SHOCK SIMULATOR</div>
+                  <div style={{ fontFamily: "'JetBrains Mono',monospace", color: shockEnabled ? 'var(--cyan)' : 'var(--t3)', fontSize: 11 }}>
+                    {shockEnabled ? shockLabel : 'OFF'}
+                  </div>
+                </div>
+
+                <div style={{ marginTop: 12, display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select className="w-select" style={{ flex: '0 0 auto', width: 140 }} value={shockAsset} onChange={(e) => setShockAsset(e.target.value as PriceSym)}>
+                    <option value="ETH">ETH</option>
+                    <option value="BTC">BTC</option>
+                    <option value="SOL">SOL</option>
+                  </select>
+
+                  <input
+                    type="range"
+                    min={-0.3}
+                    max={0.1}
+                    step={0.01}
+                    value={shockPct}
+                    onChange={(e) => setShockPct(Number(e.target.value))}
+                    style={{ flex: '1 1 220px' }}
+                  />
+
+                  <button className="page-btn" style={{ padding: '10px 12px' }} onClick={() => setShockEnabled((v) => !v)}>
+                    {shockEnabled ? 'DISABLE' : 'APPLY'}
+                  </button>
+                </div>
+
+                <div style={{ marginTop: 10, fontSize: 12, color: 'var(--t2)', lineHeight: 1.8 }}>
+                  Est. liquidations under shock:{' '}
+                  <span style={{ color: 'var(--red)', fontFamily: "'JetBrains Mono',monospace" }}>
+                    {radarTotals ? radarTotals.liquidations : '—'}
+                  </span>
+                  <br />
+                  Wallets below threshold:{' '}
+                  <span style={{ color: 'var(--orange)', fontFamily: "'JetBrains Mono',monospace" }}>
+                    {radarTotals ? radarTotals.belowThreshold : '—'}
+                  </span>
+                  <br />
+                  Users analyzed:{' '}
+                  <span style={{ color: 'var(--t3)', fontFamily: "'JetBrains Mono',monospace" }}>
+                    {radarTotals ? radarTotals.usersAnalyzed : '—'}
+                  </span>
+                </div>
+
+                <div style={{ marginTop: 10, fontSize: 11, color: 'var(--t3)' }}>
+                  Powered by Pyth price feeds + Aave V3 Base subgraph. Use this to create a non-empty demo.
                 </div>
               </div>
             </div>
@@ -627,9 +718,7 @@ export default function App() {
         {/* SECTION 2 */}
         <div className="section" id="sec-checker">
           <div className="checker-shell">
-            <div className="sec-eyebrow" style={{ justifyContent: 'center' }}>
-              <span />SECTION 02<span />
-            </div>
+            {/* SECTION label removed */}
             <div className="sec-title" style={{ textAlign: 'center' }}>
               Wallet <em style={{ color: 'var(--cyan)' }}>Health Check</em>
             </div>
@@ -638,6 +727,40 @@ export default function App() {
               <div className="ck-h">PASTE ANY WALLET ADDRESS</div>
               <div className="ck-s">
                 Get an instant liquidation risk score powered by Pyth Network live price feeds. Works on Aave, Compound and Morpho Blue.
+              </div>
+
+              <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', marginTop: 10 }}>
+                <button
+                  className="page-btn"
+                  style={{ padding: '10px 12px' }}
+                  onClick={() => {
+                    const w = allWallets.find((x) => x.h < 1.15) || allWallets[0]
+                    if (w) setCheckAddr(w.addr)
+                  }}
+                >
+                  Risky wallet (demo)
+                </button>
+                <button
+                  className="page-btn"
+                  style={{ padding: '10px 12px' }}
+                  onClick={() => {
+                    const w = [...allWallets].sort((a, b) => b.h - a.h)[0]
+                    if (w) setCheckAddr(w.addr)
+                  }}
+                >
+                  Safe wallet (demo)
+                </button>
+                <button
+                  className="page-btn"
+                  style={{ padding: '10px 12px' }}
+                  onClick={() => {
+                    setShockAsset('ETH')
+                    setShockPct(-0.15)
+                    setShockEnabled(true)
+                  }}
+                >
+                  Stress: -15% ETH
+                </button>
               </div>
               <input
                 className="w-input"
@@ -745,9 +868,7 @@ export default function App() {
 
         {/* SECTION 3 (REPLACED) */}
         <div className="section" id="sec-stats">
-          <div className="sec-eyebrow">
-            <span />SECTION 03<span />
-          </div>
+          {/* SECTION label removed */}
           <div className="sec-title">
             Safe <em style={{ color: 'var(--orange)' }}>Builder</em>
           </div>
@@ -828,9 +949,9 @@ export default function App() {
                 </div>
 
                 <div className="os-footer-links">
-                  <a href="https://x.com/oraclesim" target="_blank" rel="noreferrer">Twitter/X · @oraclesim</a>
-                  <a href="https://t.me/oraclesim" target="_blank" rel="noreferrer">Telegram · t.me/oraclesim</a>
-                  <a href="https://discord.gg/oraclesim" target="_blank" rel="noreferrer">Discord · discord.gg/oraclesim</a>
+                  <span>Twitter/X · Coming Soon</span>
+                  <span>Telegram · Coming Soon</span>
+                  <span>Discord · Coming Soon</span>
                   <a href="mailto:hello@oraclesim.xyz">Email · hello@oraclesim.xyz</a>
                 </div>
               </div>
