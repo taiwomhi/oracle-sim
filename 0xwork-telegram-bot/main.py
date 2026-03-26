@@ -104,23 +104,30 @@ def run_claim_with_key(private_key: str, chain_task_id: int) -> Dict[str, Any]:
     return _run_cmd(cmd, env=env)
 
 
-def _claim_keyboard(task_id: str) -> Dict[str, Any]:
-    # Telegram callback_data max is 64 bytes; keep it short.
+def _task_claim_entry_keyboard(task_id: str) -> Dict[str, Any]:
+    return {
+        "inline_keyboard": [
+            [
+                {
+                    "text": "🎯 Claim This Task",
+                    "callback_data": f"pick:{task_id}",
+                }
+            ]
+        ]
+    }
+
+
+def _wallet_picker_keyboard(task_id: str) -> Dict[str, Any]:
+    # Always show W1..W8 (even if missing keys). We'll fail gracefully on click.
     rows: List[List[Dict[str, str]]] = []
     row: List[Dict[str, str]] = []
-    for i, (label, key) in enumerate(WALLET_KEYS, start=1):
-        if not key:
-            continue
-        row.append({"text": f"Claim {label}", "callback_data": f"claim:{task_id}:{i}"})
-        if len(row) == 3:
+    for i, (label, _key) in enumerate(WALLET_KEYS, start=1):
+        row.append({"text": label, "callback_data": f"claim:{task_id}:{i}"})
+        if len(row) == 4:
             rows.append(row)
             row = []
     if row:
         rows.append(row)
-
-    if not rows:
-        rows = [[{"text": "No wallets configured", "callback_data": f"noop:{task_id}"}]]
-
     return {"inline_keyboard": rows}
 
 
@@ -353,7 +360,18 @@ def main() -> None:
                         chat_id = str(chat.get("id") or "").strip()
                         data = str(cq.get("data") or "").strip()
 
-                        if data.startswith("claim:"):
+                        if data.startswith("pick:"):
+                            # pick:<task_id>
+                            parts = data.split(":")
+                            task_id = parts[1] if len(parts) > 1 else ""
+                            if not task_id:
+                                tg_answer_callback(cq_id, "Invalid task")
+                            else:
+                                # Send a wallet picker message (no keys/addresses)
+                                tg_answer_callback(cq_id, "Choose a wallet")
+                                tg_send(chat_id, f"Pick a wallet to claim task #{task_id}:", reply_markup=_wallet_picker_keyboard(task_id))
+
+                        elif data.startswith("claim:"):
                             # claim:<task_id>:<wallet_index>
                             parts = data.split(":")
                             task_id = parts[1] if len(parts) > 1 else ""
@@ -365,26 +383,25 @@ def main() -> None:
                                 widx = 0
 
                             if not task_id or widx < 1 or widx > len(WALLET_KEYS):
-                                tg_answer_callback(cq_id, "Invalid claim button")
+                                tg_answer_callback(cq_id, "Invalid selection")
                             else:
                                 label, key = WALLET_KEYS[widx - 1]
+                                # Silent claim: do not post any "claiming..." message.
+                                tg_answer_callback(cq_id, "Working…")
                                 if not key:
-                                    tg_answer_callback(cq_id, f"{label} not configured")
+                                    tg_send(chat_id, f"❌ Failed to claim task #{task_id}.")
                                 else:
-                                    tg_answer_callback(cq_id, f"Claiming #{task_id} with {label}…")
                                     try:
                                         res = run_claim_with_key(key, int(task_id))
                                         if res.get("ok"):
-                                            tx = res.get("txHash")
-                                            tg_send(chat_id, f"✅ Claimed task #{task_id} with {label}. txHash={tx}")
+                                            tg_send(chat_id, f"✅ Claimed task #{task_id}.")
                                         else:
-                                            err = res.get("error") or "claim failed"
-                                            tg_send(chat_id, f"❌ Claim failed for task #{task_id} with {label}: {err}")
-                                    except Exception as e:
-                                        tg_send(chat_id, f"❌ Claim exception for task #{task_id} with {label}: {type(e).__name__}: {e}")
+                                            tg_send(chat_id, f"❌ Failed to claim task #{task_id}.")
+                                    except Exception:
+                                        tg_send(chat_id, f"❌ Failed to claim task #{task_id}.")
 
                         elif data.startswith("noop:"):
-                            tg_answer_callback(cq_id, "No wallets configured")
+                            tg_answer_callback(cq_id, "No action")
                 except Exception as e:
                     print(f"tg update handling error: {type(e).__name__}: {e}")
 
@@ -455,7 +472,7 @@ def main() -> None:
                     for t in new_tasks:
                         tid = t.get("chain_task_id") or t.get("id")
                         tid_s = str(tid)
-                        tg_broadcast(subs, format_task(t), reply_markup=_claim_keyboard(tid_s))
+                        tg_broadcast(subs, format_task(t), reply_markup=_task_claim_entry_keyboard(tid_s))
 
                     st["seen"] = list(seen)[-5000:]
                     st["last_alert_ts"] = int(time.time())
