@@ -10,6 +10,12 @@ from typing import Any, Dict, List, Optional, Set, Tuple
 import requests
 from dotenv import load_dotenv
 
+
+def log(msg: str) -> None:
+    # Railway-friendly stdout logging (no secrets)
+    ts = time.strftime('%Y-%m-%d %H:%M:%S')
+    print(f"[{ts}] {msg}", flush=True)
+
 # Load .env in the current directory (local / Railway)
 load_dotenv()
 
@@ -385,6 +391,7 @@ def main() -> None:
     tg_broadcast(
         f"0xWork auto-claimer started. Poll={POLL_SECONDS}s, delay={DELAY_MIN}-{DELAY_MAX}s. Priority: min_followers<={MIN_FOLLOWERS_PRIORITY} or highest bounty."
     )
+    log(f"boot poll={POLL_SECONDS}s delay={DELAY_MIN}-{DELAY_MAX}s rpc={RPC_URL}")
 
     while True:
         now = time.time()
@@ -408,9 +415,9 @@ def main() -> None:
                 seen.add(tid_s)
                 claimable, why = task_claimable(t)
                 if not claimable:
-                    tg_broadcast(
-                        f"⏭️ Skipping task #{tid} (bounty ${get_bounty(t):.2f}): {why}"
-                    )
+                    msg = f"⏭️ Skipping task #{tid} (bounty ${get_bounty(t):.2f}): {why}"
+                    tg_broadcast(msg)
+                    log(msg)
                     continue
 
                 pr = is_priority_task(t, highest_bounty_id=highest_id)
@@ -419,9 +426,9 @@ def main() -> None:
 
                 mf = get_min_followers(t)
                 mf_s = "none" if mf is None else str(mf)
-                tg_broadcast(
-                    f"New task spotted #{tid} (bounty ${get_bounty(t):.2f}, min_followers={mf_s}). Scheduled claim in ~{delay}s. Priority={pr}. Filter=PASS ({why})"
-                )
+                msg = f"New task spotted #{tid} (bounty ${get_bounty(t):.2f}, min_followers={mf_s}). Scheduled claim in ~{delay}s. Priority={pr}. Filter=PASS ({why})"
+                tg_broadcast(msg)
+                log(msg)
 
             # execute due claims
             due_ids = [tid for tid, sc in scheduled.items() if now >= sc.due_ts]
@@ -431,7 +438,9 @@ def main() -> None:
                 # re-check if still open before wasting claims
                 still_open = any(get_chain_task_id(x) == tid for x in tasks)
                 if not still_open:
-                    tg_broadcast(f"Task #{tid} was claimed by someone else before our attempt.")
+                    msg = f"Task #{tid} was claimed by someone else before our attempt."
+                    tg_broadcast(msg)
+                    log(msg)
                     continue
 
                 if sc.priority:
@@ -444,6 +453,8 @@ def main() -> None:
                 for widx in wallet_order:
                     wname, key = WALLET_KEYS[widx]
 
+                    log(f"claim attempt task={tid} wallet={wname}")
+
                     if key:
                         res = run_claim_with_key(key, tid)
                     else:
@@ -453,15 +464,17 @@ def main() -> None:
 
                     if res.get("ok"):
                         tx = res.get("txHash")
-                        tg_broadcast(f"✅ Claimed task #{tid} with {wname}. txHash={tx}")
+                        msg = f"✅ Claimed task #{tid} with {wname}. txHash={tx}"
+                        tg_broadcast(msg)
+                        log(msg)
                         claimed = True
                         break
                     else:
-                        err = res.get("error") or "claim failed"
-                        if "not Open" in str(err) or "Claimed" in str(err):
-                            tg_broadcast(f"❌ {wname} claim #{tid} failed: {err}")
-                            continue
-                        tg_broadcast(f"❌ {wname} claim #{tid} failed: {err}")
+                        err = str(res.get("error") or "claim failed")
+                        err_short = err if len(err) <= 300 else err[:300] + "…"
+                        msg = f"❌ {wname} claim #{tid} failed: {err_short}"
+                        tg_broadcast(msg)
+                        log(msg)
 
                 if not claimed:
                     # If not claimed by us, it may have been taken or some other error.
@@ -472,7 +485,9 @@ def main() -> None:
             save_json(STATE_PATH, st)
 
         except Exception as e:
-            tg_broadcast(f"auto-claimer error: {type(e).__name__}: {e}")
+            msg = f"auto-claimer error: {type(e).__name__}: {e}"
+            tg_broadcast(msg)
+            log(msg)
 
         time.sleep(POLL_SECONDS)
 
