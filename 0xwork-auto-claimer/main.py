@@ -25,7 +25,11 @@ POLL_SECONDS = float(os.getenv("POLL_SECONDS", "3"))
 DELAY_MIN = int(os.getenv("CLAIM_DELAY_MIN_SECONDS", "5"))
 DELAY_MAX = int(os.getenv("CLAIM_DELAY_MAX_SECONDS", "30"))
 
-MIN_FOLLOWERS_PRIORITY = int(os.getenv("MIN_FOLLOWERS_PRIORITY", "2000"))
+# Followers thresholds:
+# - Wallet 1 & 2 (priority wallets) may claim tasks with min_followers <= 5000
+# - Other wallets keep the previous rule (<= 2000)
+MIN_FOLLOWERS_PRIORITY = int(os.getenv("MIN_FOLLOWERS_PRIORITY", "5000"))
+MIN_FOLLOWERS_NONPRIORITY = int(os.getenv("MIN_FOLLOWERS_NONPRIORITY", "2000"))
 
 # Comma-separated task IDs to always skip, e.g. "35,123".
 _BLACKLIST_RAW = os.getenv("BLACKLISTED_TASKS", "35")
@@ -163,7 +167,7 @@ def get_min_followers(t: Dict[str, Any]) -> Optional[int]:
 
 
 def is_priority_task(t: Dict[str, Any], highest_bounty_id: Optional[int]) -> bool:
-    """Priority is only possible for tasks that pass the followers filter.
+    """Priority wallets (W1/W2) are allowed up to MIN_FOLLOWERS_PRIORITY.
 
     - Never treat a task as priority if min_followers > MIN_FOLLOWERS_PRIORITY.
     - Highest-bounty priority only applies when the followers requirement is within limit.
@@ -219,8 +223,15 @@ def task_claimable(t: Dict[str, Any]) -> Tuple[bool, str]:
         return False, f"blacklisted task_id={tid}"
 
     mf = get_min_followers(t)
-    if mf is not None and mf > 2000:
-        return False, f"requires >2000 followers (min_followers={mf})"
+
+    # Hard cap: if followers requirement is too high even for W1/W2, skip always.
+    if mf is not None and mf > MIN_FOLLOWERS_PRIORITY:
+        return False, f"requires >{MIN_FOLLOWERS_PRIORITY} followers (min_followers={mf})"
+
+    # If followers requirement is above the non-priority threshold, we will only allow
+    # claiming via W1/W2 (handled later when choosing wallets).
+    if mf is not None and mf > MIN_FOLLOWERS_NONPRIORITY:
+        return True, f"priority-only followers gate (min_followers={mf})"
 
     text = _task_text(t)
 
@@ -371,6 +382,7 @@ class ScheduledClaim:
     created_ts: float
     due_ts: float
     priority: bool
+    followers_priority_only: bool
 
 
 def pick_wallet_for_nonpriority(rr_idx: int) -> Tuple[int, int]:
@@ -436,13 +448,24 @@ def _run_loop() -> None:
                     log(msg)
                     continue
 
-                pr = is_priority_task(t, highest_bounty_id=highest_id)
-                delay = random.randint(DELAY_MIN, DELAY_MAX)
-                scheduled[tid] = ScheduledClaim(task_id=tid, created_ts=now, due_ts=now + delay, priority=pr)
-
                 mf = get_min_followers(t)
+                followers_priority_only = bool(mf is not None and mf > MIN_FOLLOWERS_NONPRIORITY)
+
+                # Priority if it's highest bounty (within followers limit) OR if followers gate requires W1/W2.
+                pr = is_priority_task(t, highest_bounty_id=highest_id) or followers_priority_only
+
+                delay = random.randint(DELAY_MIN, DELAY_MAX)
+                scheduled[tid] = ScheduledClaim(
+                    task_id=tid,
+                    created_ts=now,
+                    due_ts=now + delay,
+                    priority=pr,
+                    followers_priority_only=followers_priority_only,
+                )
+
                 mf_s = "none" if mf is None else str(mf)
-                msg = f"New task spotted #{tid} (bounty ${get_bounty(t):.2f}, min_followers={mf_s}). Scheduled claim in ~{delay}s. Priority={pr}. Filter=PASS ({why})"
+                gate = "W1/W2 only" if followers_priority_only else "any"
+                msg = f"New task spotted #{tid} (bounty ${get_bounty(t):.2f}, min_followers={mf_s}). Scheduled claim in ~{delay}s. Priority={pr} gate={gate}. Filter=PASS ({why})"
                 tg_broadcast(msg)
                 log(msg)
 
@@ -459,7 +482,7 @@ def _run_loop() -> None:
                     log(msg)
                     continue
 
-                if sc.priority:
+                if sc.priority or sc.followers_priority_only:
                     wallet_order = [0, 1]  # wallet-1 then wallet-2
                 else:
                     pick, rr_idx = pick_wallet_for_nonpriority(rr_idx)
