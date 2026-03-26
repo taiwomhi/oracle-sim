@@ -18,8 +18,20 @@ POLL_SECONDS = int(os.getenv("POLL_SECONDS", "300"))
 TG_POLL_SECONDS = int(os.getenv("TG_POLL_SECONDS", "2"))
 HEALTHCHECK_SECONDS = int(os.getenv("HEALTHCHECK_SECONDS", "300"))  # 5 minutes
 
-STATE_PATH = Path(os.getenv("STATE_PATH", "./state.json"))
-SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", "./subscribers.json"))
+# Persistence: Railway containers reset filesystem on redeploy.
+# If a Railway Volume is mounted at /data, we store state + subscribers there by default.
+_default_data_dir = Path(os.getenv("DATA_DIR", "/data"))
+DATA_DIR = _default_data_dir if _default_data_dir.exists() else Path(".")
+
+STATE_PATH = Path(os.getenv("STATE_PATH", str(DATA_DIR / "state.json")))
+SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", str(DATA_DIR / "subscribers.json")))
+
+
+def _ensure_parent_dir(path: Path) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+    except Exception:
+        pass
 
 
 def _load_json(path: Path, default: Any) -> Any:
@@ -32,6 +44,7 @@ def _load_json(path: Path, default: Any) -> Any:
 
 
 def _save_json(path: Path, obj: Any) -> None:
+    _ensure_parent_dir(path)
     path.write_text(json.dumps(obj, indent=2, sort_keys=True), encoding="utf-8")
 
 
