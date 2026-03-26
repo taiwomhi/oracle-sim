@@ -279,7 +279,9 @@ def _summarize_open_tasks(limit: int = 10) -> Tuple[str, List[Dict[str, Any]]]:
 
 
 def _handle_command(chat_id: str, text: str, subs: Set[str]) -> Optional[str]:
-    cmd = (text or "").strip().split()[0].lower()
+    parts = (text or "").strip().split(maxsplit=1)
+    cmd = (parts[0] if parts else "").lower()
+    rest = parts[1] if len(parts) > 1 else ""
 
     if cmd == "/start":
         if chat_id not in subs:
@@ -305,6 +307,22 @@ def _handle_command(chat_id: str, text: str, subs: Set[str]) -> Optional[str]:
 
     if cmd == "/whoami":
         return f"chat_id={chat_id} · subscribed={chat_id in subs}"
+
+    if cmd == "/broadcast":
+        admin = str(LEGACY_CHAT_ID or "").strip()
+        if not admin or chat_id != admin:
+            return "Unauthorized."
+        msg = (rest or "").strip()
+        if not msg:
+            return "Usage: /broadcast <message>"
+
+        # Always reload subscribers from disk to ensure we hit everyone.
+        subs_disk = _load_subscribers()
+        if LEGACY_CHAT_ID:
+            subs_disk.add(str(LEGACY_CHAT_ID))
+
+        tg_broadcast(subs_disk, msg)
+        return f"Broadcast sent to {len(subs_disk)} subscribers."
 
     return None
 
