@@ -381,7 +381,7 @@ def pick_wallet_for_nonpriority(rr_idx: int) -> Tuple[int, int]:
     return pick, rr_idx + 1
 
 
-def main() -> None:
+def _run_loop() -> None:
     st: Dict[str, Any] = load_json(STATE_PATH, {})
     seen: Set[str] = set(str(x) for x in st.get("seen", []))
     rr_idx = int(st.get("rr_idx", 0) or 0)
@@ -393,10 +393,26 @@ def main() -> None:
     )
     log(f"boot poll={POLL_SECONDS}s delay={DELAY_MIN}-{DELAY_MAX}s rpc={RPC_URL}")
 
+    next_heartbeat = 0.0
+
     while True:
         now = time.time()
+
+        # Heartbeat every 2 minutes so we can see it's alive even if no new tasks.
+        if now >= next_heartbeat:
+            next_heartbeat = now + 120.0
+            try:
+                # We'll emit the exact required string format.
+                # (We also log per-poll below.)
+                tasks_hb = fetch_open_tasks(limit=50)
+                log(f"poll ok: got {len(tasks_hb)} open tasks")
+            except Exception as e:
+                log(f"heartbeat error: {type(e).__name__}: {e}")
+
         try:
+            log("poll attempt: fetching open tasks")
             tasks = fetch_open_tasks(limit=50)
+            log(f"poll attempt ok: got {len(tasks)} open tasks")
             if tasks:
                 highest = max(tasks, key=get_bounty)
                 highest_id = get_chain_task_id(highest)
@@ -490,6 +506,16 @@ def main() -> None:
             log(msg)
 
         time.sleep(POLL_SECONDS)
+
+
+def main() -> None:
+    # Self-heal: if anything crashes outside the inner try/except, restart loop.
+    while True:
+        try:
+            _run_loop()
+        except Exception as e:
+            log(f"FATAL loop crash: {type(e).__name__}: {e} (restarting in 5s)")
+            time.sleep(5)
 
 
 if __name__ == "__main__":
