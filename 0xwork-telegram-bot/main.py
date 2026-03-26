@@ -79,6 +79,51 @@ def fetch_open_tasks(category: str, limit: int = 50) -> List[Dict[str, Any]]:
     return []
 
 
+def _run_cmd(cmd: List[str], env: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+    """Run a command and attempt to parse JSON output."""
+    import subprocess
+
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=180, env=env)
+    out = (p.stdout or "").strip()
+    err = (p.stderr or "").strip()
+    raw = out if out else err
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"ok": False, "error": raw or f"exit {p.returncode}"}
+
+
+def run_claim_with_key(private_key: str, chain_task_id: int) -> Dict[str, Any]:
+    """Claim a task using the 0xWork CLI (must be installed in container)."""
+    env = dict(os.environ)
+    env["PRIVATE_KEY"] = private_key
+    env["API_URL"] = API_URL
+    env["RPC_URL"] = RPC_URL
+
+    cmd = ["0xwork", "claim", str(chain_task_id)]
+    return _run_cmd(cmd, env=env)
+
+
+def _claim_keyboard(task_id: str) -> Dict[str, Any]:
+    # Telegram callback_data max is 64 bytes; keep it short.
+    rows: List[List[Dict[str, str]]] = []
+    row: List[Dict[str, str]] = []
+    for i, (label, key) in enumerate(WALLET_KEYS, start=1):
+        if not key:
+            continue
+        row.append({"text": f"Claim {label}", "callback_data": f"claim:{task_id}:{i}"})
+        if len(row) == 3:
+            rows.append(row)
+            row = []
+    if row:
+        rows.append(row)
+
+    if not rows:
+        rows = [[{"text": "No wallets configured", "callback_data": f"noop:{task_id}"}]]
+
+    return {"inline_keyboard": rows}
+
+
 def health_check_0xwork() -> Tuple[bool, Optional[int], str]:
     """Returns (ok, status_code, note).
 
@@ -97,29 +142,45 @@ def health_check_0xwork() -> Tuple[bool, Optional[int], str]:
         return True, None, f"request error: {type(e).__name__}"
 
 
-def tg_send(chat_id: str, text: str) -> None:
+def tg_send(chat_id: str, text: str, reply_markup: Optional[Dict[str, Any]] = None) -> None:
     if not BOT_TOKEN:
         # allow running without telegram for testing
         print(f"[tg disabled] -> {chat_id}: {text}")
         return
 
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
-    payload = {
+    payload: Dict[str, Any] = {
         "chat_id": chat_id,
         "text": text,
         "disable_web_page_preview": True,
     }
+    if reply_markup:
+        payload["reply_markup"] = reply_markup
+
     r = requests.post(url, json=payload, timeout=20)
     r.raise_for_status()
 
 
-def tg_broadcast(chat_ids: Set[str], text: str) -> None:
+def tg_broadcast(chat_ids: Set[str], text: str, reply_markup: Optional[Dict[str, Any]] = None) -> None:
     for cid in sorted(chat_ids):
         try:
-            tg_send(cid, text)
+            tg_send(cid, text, reply_markup=reply_markup)
         except Exception as e:
             # don't crash the whole bot because one chat is invalid
             print(f"tg_send failed for {cid}: {type(e).__name__}: {e}")
+
+
+def tg_answer_callback(callback_query_id: str, text: str = "") -> None:
+    if not BOT_TOKEN:
+        return
+    url = f"https://api.telegram.org/bot{BOT_TOKEN}/answerCallbackQuery"
+    payload: Dict[str, Any] = {"callback_query_id": callback_query_id}
+    if text:
+        payload["text"] = text
+    try:
+        requests.post(url, json=payload, timeout=20)
+    except Exception:
+        pass
 
 
 def tg_get_updates(offset: Optional[int], timeout_s: int = 20) -> List[Dict[str, Any]]:
@@ -129,7 +190,7 @@ def tg_get_updates(offset: Optional[int], timeout_s: int = 20) -> List[Dict[str,
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/getUpdates"
     params: Dict[str, Any] = {
         "timeout": timeout_s,
-        "allowed_updates": json.dumps(["message"]),
+        "allowed_updates": json.dumps(["message", "callback_query"]),
     }
     if offset is not None:
         params["offset"] = str(offset)
@@ -141,6 +202,20 @@ def tg_get_updates(offset: Optional[int], timeout_s: int = 20) -> List[Dict[str,
         return []
     res = data.get("result")
     return res if isinstance(res, list) else []
+
+
+WALLET_KEYS: List[Tuple[str, Optional[str]]] = [
+    ("W1", os.getenv("WALLET_1_KEY")),
+    ("W2", os.getenv("WALLET_2_KEY")),
+    ("W3", os.getenv("WALLET_3_KEY")),
+    ("W4", os.getenv("WALLET_4_KEY")),
+    ("W5", os.getenv("WALLET_5_KEY")),
+    ("W6", os.getenv("WALLET_6_KEY")),
+    ("W7", os.getenv("WALLET_7_KEY")),
+    ("W8", os.getenv("WALLET_8_KEY")),
+]
+
+RPC_URL = os.getenv("RPC_URL", "https://mainnet.base.org")
 
 
 def format_task(t: Dict[str, Any]) -> str:
@@ -258,16 +333,58 @@ def main() -> None:
                     if isinstance(upd_id, int):
                         tg_offset = upd_id + 1
 
+                    # handle text commands
                     msg = u.get("message") or {}
-                    chat = msg.get("chat") or {}
-                    chat_id = str(chat.get("id") or "").strip()
-                    text = msg.get("text") or ""
-                    if not chat_id or not text.startswith("/"):
-                        continue
+                    if msg:
+                        chat = msg.get("chat") or {}
+                        chat_id = str(chat.get("id") or "").strip()
+                        text = msg.get("text") or ""
+                        if chat_id and text.startswith("/"):
+                            resp = _handle_command(chat_id, text, subs)
+                            if resp:
+                                tg_send(chat_id, resp)
 
-                    resp = _handle_command(chat_id, text, subs)
-                    if resp:
-                        tg_send(chat_id, resp)
+                    # handle inline button callbacks
+                    cq = u.get("callback_query") or {}
+                    if cq:
+                        cq_id = str(cq.get("id") or "").strip()
+                        from_msg = cq.get("message") or {}
+                        chat = from_msg.get("chat") or {}
+                        chat_id = str(chat.get("id") or "").strip()
+                        data = str(cq.get("data") or "").strip()
+
+                        if data.startswith("claim:"):
+                            # claim:<task_id>:<wallet_index>
+                            parts = data.split(":")
+                            task_id = parts[1] if len(parts) > 1 else ""
+                            widx_s = parts[2] if len(parts) > 2 else ""
+
+                            try:
+                                widx = int(widx_s)
+                            except Exception:
+                                widx = 0
+
+                            if not task_id or widx < 1 or widx > len(WALLET_KEYS):
+                                tg_answer_callback(cq_id, "Invalid claim button")
+                            else:
+                                label, key = WALLET_KEYS[widx - 1]
+                                if not key:
+                                    tg_answer_callback(cq_id, f"{label} not configured")
+                                else:
+                                    tg_answer_callback(cq_id, f"Claiming #{task_id} with {label}…")
+                                    try:
+                                        res = run_claim_with_key(key, int(task_id))
+                                        if res.get("ok"):
+                                            tx = res.get("txHash")
+                                            tg_send(chat_id, f"✅ Claimed task #{task_id} with {label}. txHash={tx}")
+                                        else:
+                                            err = res.get("error") or "claim failed"
+                                            tg_send(chat_id, f"❌ Claim failed for task #{task_id} with {label}: {err}")
+                                    except Exception as e:
+                                        tg_send(chat_id, f"❌ Claim exception for task #{task_id} with {label}: {type(e).__name__}: {e}")
+
+                        elif data.startswith("noop:"):
+                            tg_answer_callback(cq_id, "No wallets configured")
                 except Exception as e:
                     print(f"tg update handling error: {type(e).__name__}: {e}")
 
@@ -336,7 +453,9 @@ def main() -> None:
 
                 if new_tasks:
                     for t in new_tasks:
-                        tg_broadcast(subs, format_task(t))
+                        tid = t.get("chain_task_id") or t.get("id")
+                        tid_s = str(tid)
+                        tg_broadcast(subs, format_task(t), reply_markup=_claim_keyboard(tid_s))
 
                     st["seen"] = list(seen)[-5000:]
                     st["last_alert_ts"] = int(time.time())
