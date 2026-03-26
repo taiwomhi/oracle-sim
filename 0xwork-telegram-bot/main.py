@@ -395,7 +395,11 @@ def main() -> None:
                             # pick:<task_id>
                             parts = data.split(":")
                             task_id = parts[1] if len(parts) > 1 else ""
-                            if not task_id:
+                            admin = str(LEGACY_CHAT_ID or "").strip()
+                            if not admin or chat_id != admin:
+                                tg_answer_callback(cq_id, "Unauthorized")
+                                tg_send(chat_id, "❌ Unauthorized - only admin can claim tasks.")
+                            elif not task_id:
                                 tg_answer_callback(cq_id, "Invalid task")
                             else:
                                 # Send a wallet picker message (no keys/addresses)
@@ -413,7 +417,11 @@ def main() -> None:
                             except Exception:
                                 widx = 0
 
-                            if not task_id or widx < 1 or widx > len(WALLET_KEYS):
+                            admin = str(LEGACY_CHAT_ID or "").strip()
+                            if not admin or chat_id != admin:
+                                tg_answer_callback(cq_id, "Unauthorized")
+                                tg_send(chat_id, "❌ Unauthorized - only admin can claim tasks.")
+                            elif not task_id or widx < 1 or widx > len(WALLET_KEYS):
                                 tg_answer_callback(cq_id, "Invalid selection")
                             else:
                                 label, key = WALLET_KEYS[widx - 1]
