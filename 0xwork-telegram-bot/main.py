@@ -16,6 +16,7 @@ CATEGORIES = [c.strip() for c in os.getenv("CATEGORIES", "Code,Research,Writing,
 MIN_BOUNTY = os.getenv("MIN_BOUNTY")
 POLL_SECONDS = int(os.getenv("POLL_SECONDS", "300"))
 TG_POLL_SECONDS = int(os.getenv("TG_POLL_SECONDS", "2"))
+HEALTHCHECK_SECONDS = int(os.getenv("HEALTHCHECK_SECONDS", "300"))  # 5 minutes
 
 STATE_PATH = Path(os.getenv("STATE_PATH", "./state.json"))
 SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", "./subscribers.json"))
@@ -76,6 +77,24 @@ def fetch_open_tasks(category: str, limit: int = 50) -> List[Dict[str, Any]]:
     if isinstance(data, list):
         return data
     return []
+
+
+def health_check_0xwork() -> Tuple[bool, Optional[int], str]:
+    """Returns (ok, status_code, note).
+
+    We only treat HTTP 502 as "API down" per requirements.
+    """
+    try:
+        r = requests.get(f"{API_URL}/tasks", params={"status": "Open", "limit": "1"}, timeout=20)
+        if r.status_code == 502:
+            return False, 502, "502 from /tasks"
+        # Any other response means the API is "back" for our purposes.
+        if 200 <= r.status_code < 300:
+            return True, r.status_code, "ok"
+        return True, r.status_code, f"non-502 status {r.status_code}"
+    except requests.RequestException as e:
+        # Network errors are not part of the 502-only requirement; don't spam "down".
+        return True, None, f"request error: {type(e).__name__}"
 
 
 def tg_send(chat_id: str, text: str) -> None:
@@ -225,6 +244,7 @@ def main() -> None:
     tg_broadcast(subs, f"0xWork monitor started. Categories={', '.join(CATEGORIES)}. Poll={POLL_SECONDS}s")
 
     next_task_check = 0.0
+    next_health_check = 0.0
 
     while True:
         now = time.time()
@@ -258,7 +278,33 @@ def main() -> None:
         except Exception as e:
             print(f"tg_get_updates error: {type(e).__name__}: {e}")
 
-        # 2) Poll 0xWork tasks on schedule
+        # 2) Health check 0xWork API (every 5 minutes)
+        if now >= next_health_check:
+            next_health_check = now + HEALTHCHECK_SECONDS
+            try:
+                subs = _load_subscribers()
+                if LEGACY_CHAT_ID:
+                    subs.add(str(LEGACY_CHAT_ID))
+
+                ok, status_code, note = health_check_0xwork()
+                api_down = bool(st.get("api_down"))
+
+                if (not ok) and status_code == 502 and (not api_down):
+                    st["api_down"] = True
+                    st["api_down_ts"] = int(time.time())
+                    _save_state(st)
+                    tg_broadcast(subs, "❌ 0xWork API error (502). Claims may fail until it recovers.")
+
+                if ok and api_down:
+                    st["api_down"] = False
+                    st["api_back_ts"] = int(time.time())
+                    _save_state(st)
+                    tg_broadcast(subs, "✅ 0xWork API is back online! Ready to claim tasks.")
+
+            except Exception as e:
+                print(f"healthcheck error: {type(e).__name__}: {e}")
+
+        # 3) Poll 0xWork tasks on schedule
         if now >= next_task_check:
             next_task_check = now + POLL_SECONDS
             try:
