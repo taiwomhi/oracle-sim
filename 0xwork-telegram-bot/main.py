@@ -312,8 +312,22 @@ def _handle_command(chat_id: str, text: str, subs: Set[str]) -> Optional[str]:
         return "Unsubscribed. Send /start to subscribe again."
 
     if cmd == "/tasks":
-        msg, _ = _summarize_open_tasks(limit=10)
-        return msg
+        # Send each task as its own message with a claim button.
+        # (Avoids Telegram 4096-char limit and enables one-tap claiming.)
+        msg, tasks = _summarize_open_tasks(limit=10)
+        if not tasks:
+            return msg
+
+        for t in tasks:
+            tid = t.get("chain_task_id") or t.get("id")
+            tid_s = str(tid)
+            try:
+                tg_send(chat_id, format_task(t), reply_markup=_task_claim_entry_keyboard(tid_s))
+            except Exception as e:
+                # Keep going even if one send fails.
+                print(f"/tasks send failed for #{tid_s}: {type(e).__name__}: {e}")
+
+        return f"Sent {len(tasks)} open tasks."
 
     if cmd == "/subs":
         return f"Subscribers: {len(subs)}"
