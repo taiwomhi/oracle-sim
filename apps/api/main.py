@@ -259,6 +259,42 @@ async def _fetch_user_reserves(first_users: int = 200, reserves_per_user: int = 
     return data.get("users") or []
 
 
+def _demo_radar_items(n: int = 10) -> list[dict[str, Any]]:
+    # Deterministic demo data so the UI never looks empty when the subgraph is down.
+    # Values are plausible but not tied to any real wallet.
+    demo = []
+    # (collateralUsd, debtUsd, hf)
+    rows = [
+        (125_000, 110_000, 0.98),
+        (220_000, 185_000, 1.03),
+        (90_000, 72_000, 1.07),
+        (310_000, 240_000, 1.09),
+        (58_000, 43_000, 1.10),
+        (140_000, 101_000, 1.11),
+        (410_000, 290_000, 1.12),
+        (76_000, 53_000, 1.13),
+        (520_000, 355_000, 1.14),
+        (33_000, 22_000, 1.15),
+        (180_000, 118_000, 1.16),
+    ]
+
+    for i in range(min(n, len(rows))):
+        col, debt, hf = rows[i]
+        # Use an 80% LT adjusted collateral (rough approximation used elsewhere)
+        col_adj = col * 0.8
+        demo.append(
+            {
+                "wallet": f"0xDEMO{i:02d}0000000000000000000000000000000000",
+                "healthFactor": float(hf),
+                "collateralUsd": float(col),
+                "collateralAdjUsd": float(col_adj),
+                "debtUsd": float(debt),
+            }
+        )
+
+    return demo
+
+
 @app.get("/aave/radar")
 async def aave_radar(
     threshold: float = 1.15,
@@ -281,7 +317,30 @@ async def aave_radar(
     This lets the frontend simulate oracle moves and recompute liquidation risk.
     """
 
-    users = await _fetch_user_reserves(first_users=250, reserves_per_user=30)
+    try:
+        users = await _fetch_user_reserves(first_users=250, reserves_per_user=30)
+    except HTTPException as e:
+        # Subgraph is down / auth error / etc. Return demo data so the radar never looks empty.
+        items = _demo_radar_items(n=max(10, min(int(limit or 50), 25)))
+        # Apply threshold filter only if caller requests; for demo we keep a mix.
+        items_sorted = sorted(items, key=lambda x: x["healthFactor"])
+        return {
+            "ok": True,
+            "demo": True,
+            "threshold": threshold,
+            "items": items_sorted[: int(limit or 50)],
+            "totals": {
+                "usersAnalyzed": 0,
+                "totalCollateralUsd": float(sum(x["collateralUsd"] for x in items)),
+                "totalDebtUsd": float(sum(x["debtUsd"] for x in items)),
+                "belowThreshold": int(sum(1 for x in items if x["healthFactor"] < threshold)),
+                "liquidations": int(sum(1 for x in items if x["healthFactor"] < 1.0)),
+            },
+            "shock": None,
+            "ts": int(time.time()),
+            "note": "subgraph unavailable; demo fallback",
+            "error": getattr(e, "detail", None),
+        }
 
     shock_sym = (shockAsset or "").upper().strip() if shockAsset else None
     # Safety clamp: never allow a shock beyond [-95%, +300%]
@@ -345,6 +404,32 @@ async def aave_radar(
         })
 
     items.sort(key=lambda x: x["healthFactor"])
+
+    # If nothing is below threshold (or we ended up with 0 rows), keep the UI non-empty.
+    if not items:
+        demo = _demo_radar_items(n=max(10, min(int(limit or 50), 25)))
+        return {
+            "ok": True,
+            "demo": True,
+            "threshold": threshold,
+            "items": demo[: int(limit or 50)],
+            "totals": {
+                "usersAnalyzed": len(users),
+                "totalCollateralUsd": float(total_collateral_usd),
+                "totalDebtUsd": float(total_debt_usd),
+                "belowThreshold": int(below_threshold_count),
+                "liquidations": int(liquidation_count),
+            },
+            "shock": {
+                "asset": shock_sym,
+                "pct": float(shockPct or 0.0),
+                "mult": float(shock_mult),
+            }
+            if shock_sym
+            else None,
+            "ts": int(time.time()),
+            "note": "no wallets under threshold; demo fallback",
+        }
 
     return {
         "ok": True,
