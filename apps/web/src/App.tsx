@@ -499,8 +499,8 @@ export default function App() {
     const meta = PM[sym]
     const badge = meta?.stale ? 'STALE' : 'LIVE'
     const badgeClass = meta?.stale ? 'pc-badge stale' : 'pc-badge live'
-    const conf = meta?.conf
-    const pub = meta?.publishTime
+    // keep meta in state for future use, but don't show extra proof details in the topbar
+    void meta
 
     return (
       <div className="price-chip">
@@ -510,10 +510,7 @@ export default function App() {
         </div>
         <div className="pc-price">{priceText}</div>
         <div className={'pc-chg ' + (chg >= 0 ? 'up' : 'dn')}>{chgText}</div>
-        <div className="pc-proof">
-          <span>conf: {conf != null ? (price > 0 ? ((conf / price) * 100).toFixed(3) : '—') + '%' : '—'}</span>
-          <span>pub: {pub ? new Date(pub * 1000).toLocaleTimeString('en-US', { hour12: false }) : '—'}</span>
-        </div>
+        {/* proof details removed for cleaner topbar */}
       </div>
     )
   }
