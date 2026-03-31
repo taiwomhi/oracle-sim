@@ -1,10 +1,10 @@
-# Oracle Sim — DeFi Liquidation Radar (Pyth)
+# LiquidSense - DeFi Liquidation Radar (Pyth)
 
 Tagline: **Know before you get liquidated**
 
 Monorepo:
-- `apps/web` — React + Vite (UI ported 1:1 from the provided HTML)
-- `apps/api` — FastAPI (stubs; next: wire to Pyth Hermes + Aave V3 Base subgraph)
+- `apps/web` - React + Vite (UI ported 1:1 from the provided HTML)
+- `apps/api` - FastAPI (stubs; next: wire to Pyth Hermes + Aave V3 Base subgraph)
 
 ## Dev
 

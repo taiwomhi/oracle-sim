@@ -1,4 +1,4 @@
-# Oracle Sim — Progress
+# LiquidSense - Progress
 
 ## COMPLETED
 - Full monorepo deployed (Vercel + Railway)
@@ -10,7 +10,7 @@
 - Background changed to navy `#0a0f1e`
 - Section 3 replaced with **Safe Position Builder** + **Yield vs Risk Comparison**
 
-## NEXT SESSION — TELEGRAM BOT
+## NEXT SESSION - TELEGRAM BOT
 - Build a Python monitoring script
 - Check 0xWork API every 5 minutes for new tasks
 - Send Telegram notification when new task found
