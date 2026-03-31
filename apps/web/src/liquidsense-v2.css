@@ -811,9 +811,47 @@ input[type='range']::-webkit-slider-thumb {
   color: var(--green);
 }
 
-/* Better spacing on very small screens */
-@media (max-width: 380px) {
+/* Keep all 3 price chips visible on small screens */
+@media (max-width: 420px) {
+  .ls-topbar {
+    padding: 0 12px;
+    gap: 10px;
+  }
+
+  .ls-logo {
+    gap: 8px;
+    font-size: 14px;
+  }
+
   .ls-price-row {
-    display: none;
+    gap: 4px;
+  }
+
+  .ls-pc {
+    padding: 4px 6px;
+    gap: 4px;
+  }
+
+  .ls-pc-s {
+    font-size: 8px;
+  }
+
+  .ls-pc-p {
+    font-size: 10px;
+  }
+
+  .ls-pc-c {
+    font-size: 8px;
+  }
+
+  .ls-live-badge {
+    padding: 5px 8px;
+    gap: 5px;
+    font-size: 9px;
+  }
+
+  .ls-live-badge img {
+    width: 12px;
+    height: 12px;
   }
 }

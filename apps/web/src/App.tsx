@@ -133,6 +133,13 @@ export default function App() {
   const [walletLoading, setWalletLoading] = useState(false)
   const [walletErr, setWalletErr] = useState<string | null>(null)
 
+  const resetChecker = useCallback(() => {
+    setWallet(null)
+    setWalletErr(null)
+    setWalletLoading(false)
+    setAddr('')
+  }, [])
+
   // Shock
   const [shockAsset, setShockAsset] = useState<PriceSym>('ETH')
   const [shockPct, setShockPct] = useState(-15)
@@ -311,7 +318,7 @@ export default function App() {
           <div className="ls-live-badge">
             <div className="dot" />
             <img src="https://pyth.network/favicon.ico" alt="Pyth" />
-            PYTH LIVE
+            PYTH PRICE FEEDS
           </div>
         </div>
       </div>
@@ -320,8 +327,6 @@ export default function App() {
       <div className="ls-page">
         {/* RADAR */}
         <div className={'ls-sec ' + (tab === 'radar' ? 'on' : '')} id="s-radar">
-          <div className="ls-pyth-strip">⬡ Pyth Network · Aave V3 · Base</div>
-
           <div className="ls-stat-strip">
             <div className="ls-sbox">
               <div className="ls-sbox-lbl">TOTAL AT RISK</div>
@@ -467,6 +472,14 @@ export default function App() {
                     ? `⚠ ${score.label}: Monitor collateral/debt. If prices move against you, HF can drop quickly.`
                     : `No Aave V3 position found for this address (or no debt). Try another wallet.`}
                 </div>
+
+                <button
+                  className="ls-btn"
+                  style={{ marginTop: 12, background: 'rgba(255,255,255,0.04)', borderColor: 'rgba(255,255,255,0.12)', color: 'var(--bright)' }}
+                  onClick={resetChecker}
+                >
+                  Check Another Wallet
+                </button>
               </div>
             ) : null}
           </div>
