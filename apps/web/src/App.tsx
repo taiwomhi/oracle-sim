@@ -312,11 +312,6 @@ export default function App() {
             {priceChip('ETH')}
             {priceChip('SOL')}
           </div>
-          <div className="ls-live-badge">
-            <div className="dot" />
-            <img src="https://pyth.network/favicon.ico" alt="Pyth" />
-            PYTH PRICE FEEDS
-          </div>
         </div>
       </div>
 
