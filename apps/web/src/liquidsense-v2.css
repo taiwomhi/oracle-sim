@@ -89,22 +89,26 @@ body {
   display: flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
 }
 
 .ls-price-row {
   display: flex;
   gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 
 .ls-pc {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 6px;
   padding: 4px 9px;
   background: var(--bg3);
   border: 1px solid var(--border);
   border-radius: 7px;
   font-family: 'Share Tech Mono', monospace;
+  white-space: nowrap;
 }
 
 .ls-pc-s {

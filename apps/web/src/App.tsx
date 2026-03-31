@@ -250,16 +250,13 @@ export default function App() {
 
   const priceChip = (sym: PriceSym) => {
     const price = PX[sym] || 0
-    const prev = PP[sym] || 0
-    const chg = prev ? ((price - prev) / prev) * 100 : 0
+    void PP // keep previous prices in state for future use
     const priceText = price >= 1000 ? '$' + price.toLocaleString('en-US', { maximumFractionDigits: 0 }) : '$' + price.toFixed(2)
-    const chgText = (chg >= 0 ? '+' : '') + chg.toFixed(2) + '%'
 
     return (
       <div className="ls-pc">
         <span className="ls-pc-s">{sym}</span>
         <span className="ls-pc-p">{priceText}</span>
-        <span className={'ls-pc-c ' + (chg >= 0 ? 'up' : 'dn')}>{chgText}</span>
       </div>
     )
   }
