@@ -1,6 +1,6 @@
-# Oracle Sim API
+# LiquidSense API
 
-FastAPI backend for Oracle Sim.
+FastAPI backend for LiquidSense.
 
 ## Run locally
 

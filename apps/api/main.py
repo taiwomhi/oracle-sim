@@ -10,7 +10,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-app = FastAPI(title="Oracle Sim API", version="0.1.0")
+app = FastAPI(title="LiquidSense API", version="0.1.0")
 
 app.add_middleware(
     CORSMiddleware,

@@ -526,10 +526,12 @@ export default function App() {
       <div className="topbar">
         <div className="logo">
           <div className="logo-icon">⚡</div>
-          ORACLE<em>SIM</em>
+          LIQUID<em>SENSE</em>
         </div>
         <div className="pill pill-green">
-          <span className="blink blink-g" />PYTH LIVE
+          <span className="blink blink-g" />
+          <img className="pyth-logo" src="https://pyth.network/favicon.ico" alt="Pyth Network" />
+          PYTH LIVE
         </div>
         <div className="pill pill-red">
           <span className="blink blink-r" />
@@ -580,7 +582,7 @@ export default function App() {
               <div className="feed-rows-wrap" id="feed-rows">
                 {slice.length === 0 ? (
                   <div style={{ padding: 18, color: 'var(--t3)', fontSize: 12 }}>
-                    No critical wallets found right now. Try the Oracle Shock Simulator to stress-test.
+                    No critical wallets found right now. Try the Shock Simulator to stress-test.
                   </div>
                 ) : null}
                 {slice.map((w) => {
@@ -659,7 +661,7 @@ export default function App() {
 
               <div className="card" style={{ ['--c-top' as any]: 'linear-gradient(90deg,var(--cyan),var(--blue))', padding: 18 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'baseline', gap: 12 }}>
-                  <div style={{ fontSize: 9, letterSpacing: '0.2em', color: 'var(--t3)' }}>ORACLE SHOCK SIMULATOR</div>
+                  <div style={{ fontSize: 9, letterSpacing: '0.2em', color: 'var(--t3)' }}>LIQUIDSENSE SHOCK SIMULATOR</div>
                   <div style={{ fontFamily: "'JetBrains Mono',monospace", color: shockEnabled ? 'var(--cyan)' : 'var(--t3)', fontSize: 11 }}>
                     {shockEnabled ? shockLabel : 'OFF'}
                   </div>
@@ -938,8 +940,10 @@ export default function App() {
             <div className="os-footer-inner">
               <div className="os-footer-top">
                 <div className="os-footer-brand">
-                  <div className="os-footer-logo">ORACLE SIM</div>
-                  <div className="os-footer-tag">Powered by Pyth Network</div>
+                  <div className="os-footer-logo">LIQUIDSENSE</div>
+                  <div className="os-footer-tag">
+                    Powered by <img className="pyth-logo" src="https://pyth.network/favicon.ico" alt="Pyth Network" /> Pyth Network
+                  </div>
                   <div className="os-footer-tag" style={{ maxWidth: 420 }}>
                     Real-time liquidation radar + wallet health checks.
                   </div>
@@ -954,7 +958,7 @@ export default function App() {
               </div>
 
               <div className="os-footer-bottom">
-                <span>© 2026 Oracle Sim. All rights reserved.</span>
+                <span>© 2026 LiquidSense. All rights reserved.</span>
                 <span style={{ fontFamily: "'JetBrains Mono',monospace" }}>hello@oraclesim.xyz</span>
               </div>
             </div>
