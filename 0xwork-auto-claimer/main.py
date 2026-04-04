@@ -1,0 +1,245 @@
+import json
+import os
+import random
+import subprocess
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Set, Tuple
+
+import requests
+
+API_URL = os.getenv("OXWORK_API_URL", "https://api.0xwork.org").rstrip("/")
+POLL_SECONDS = float(os.getenv("POLL_SECONDS", "3"))
+
+DELAY_MIN = int(os.getenv("CLAIM_DELAY_MIN_SECONDS", "5"))
+DELAY_MAX = int(os.getenv("CLAIM_DELAY_MAX_SECONDS", "30"))
+
+MIN_FOLLOWERS_PRIORITY = int(os.getenv("MIN_FOLLOWERS_PRIORITY", "2000"))
+
+TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN")
+SUBSCRIBERS_PATH = Path(os.getenv("SUBSCRIBERS_PATH", "../oracle-sim/0xwork-telegram-bot/subscribers.json"))
+STATE_PATH = Path(os.getenv("STATE_PATH", "./state.json"))
+
+WORKSPACE = Path(os.getenv("WORKSPACE", "C:/Users/hp/.openclaw/workspace"))
+
+# Wallet dirs are expected to exist on the runtime filesystem.
+WALLETS: List[Tuple[str, Path]] = [
+    ("wallet-1", WORKSPACE / "0xwork-wallet"),
+    ("wallet-2", WORKSPACE / "0xwork-wallet-2"),
+    ("wallet-3", WORKSPACE / "0xwork-wallet-3"),
+    ("wallet-4", WORKSPACE / "0xwork-wallet-4"),
+    ("wallet-5", WORKSPACE / "0xwork-wallet-5"),
+    ("wallet-6", WORKSPACE / "0xwork-wallet-6"),
+    ("wallet-7", WORKSPACE / "0xwork-wallet-7"),
+    ("wallet-8", WORKSPACE / "0xwork-wallet-8"),
+    ("wallet-9", WORKSPACE / "0xwork-wallet-9"),
+]
+
+
+def load_json(path: Path, default: Any) -> Any:
+    if path.exists():
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            return default
+    return default
+
+
+def save_json(path: Path, obj: Any) -> None:
+    path.write_text(json.dumps(obj, indent=2, sort_keys=True), encoding="utf-8")
+
+
+def load_subscribers() -> List[str]:
+    data = load_json(SUBSCRIBERS_PATH, [])
+    if isinstance(data, list):
+        return [str(x) for x in data if str(x).strip()]
+    if isinstance(data, dict) and isinstance(data.get("subscribers"), list):
+        return [str(x) for x in data["subscribers"] if str(x).strip()]
+    return []
+
+
+def tg_send(chat_id: str, text: str) -> None:
+    if not TELEGRAM_BOT_TOKEN:
+        return
+    url = f"https://api.telegram.org/bot{TELEGRAM_BOT_TOKEN}/sendMessage"
+    payload = {
+        "chat_id": chat_id,
+        "text": text,
+        "disable_web_page_preview": True,
+    }
+    requests.post(url, json=payload, timeout=20)
+
+
+def tg_broadcast(text: str) -> None:
+    subs = load_subscribers()
+    for cid in subs:
+        try:
+            tg_send(cid, text)
+        except Exception:
+            pass
+
+
+def fetch_open_tasks(limit: int = 50) -> List[Dict[str, Any]]:
+    params = {"status": "Open", "limit": str(limit)}
+    r = requests.get(f"{API_URL}/tasks", params=params, timeout=20)
+    r.raise_for_status()
+    data = r.json()
+    if isinstance(data, dict) and isinstance(data.get("tasks"), list):
+        return data["tasks"]
+    if isinstance(data, list):
+        return data
+    return []
+
+
+def get_chain_task_id(t: Dict[str, Any]) -> Optional[int]:
+    v = t.get("chain_task_id") or t.get("chainTaskId") or t.get("id")
+    try:
+        return int(v)
+    except Exception:
+        return None
+
+
+def get_bounty(t: Dict[str, Any]) -> float:
+    v = t.get("bounty_amount") or t.get("bounty") or 0
+    try:
+        return float(v)
+    except Exception:
+        return 0.0
+
+
+def get_min_followers(t: Dict[str, Any]) -> Optional[int]:
+    v = t.get("min_followers")
+    if v is None:
+        return None
+    try:
+        return int(v)
+    except Exception:
+        return None
+
+
+def is_priority_task(t: Dict[str, Any], highest_bounty_id: Optional[int]) -> bool:
+    tid = get_chain_task_id(t)
+    mf = get_min_followers(t)
+    if mf is None or mf <= MIN_FOLLOWERS_PRIORITY:
+        return True
+    if highest_bounty_id is not None and tid == highest_bounty_id:
+        return True
+    return False
+
+
+def run_claim(wallet_dir: Path, chain_task_id: int) -> Dict[str, Any]:
+    cmd = [
+        "cmd",
+        "/c",
+        f'cd /d "{wallet_dir}" && "C:\\Users\\hp\\AppData\\Roaming\\npm\\0xwork.cmd" claim {chain_task_id}',
+    ]
+    p = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+    out = (p.stdout or "").strip()
+    err = (p.stderr or "").strip()
+    raw = out if out else err
+    try:
+        return json.loads(raw)
+    except Exception:
+        return {"ok": False, "error": raw or f"exit {p.returncode}"}
+
+
+@dataclass
+class ScheduledClaim:
+    task_id: int
+    created_ts: float
+    due_ts: float
+    priority: bool
+
+
+def pick_wallet_for_nonpriority(rr_idx: int) -> Tuple[int, int]:
+    # wallets 3..9
+    start = 2  # index in WALLETS list
+    count = 7
+    pick = start + (rr_idx % count)
+    return pick, rr_idx + 1
+
+
+def main() -> None:
+    st: Dict[str, Any] = load_json(STATE_PATH, {})
+    seen: Set[str] = set(str(x) for x in st.get("seen", []))
+    rr_idx = int(st.get("rr_idx", 0) or 0)
+
+    scheduled: Dict[int, ScheduledClaim] = {}
+
+    tg_broadcast(
+        f"0xWork auto-claimer started. Poll={POLL_SECONDS}s, delay={DELAY_MIN}-{DELAY_MAX}s. Priority: min_followers<={MIN_FOLLOWERS_PRIORITY} or highest bounty."
+    )
+
+    while True:
+        now = time.time()
+        try:
+            tasks = fetch_open_tasks(limit=50)
+            if tasks:
+                highest = max(tasks, key=get_bounty)
+                highest_id = get_chain_task_id(highest)
+            else:
+                highest_id = None
+
+            for t in tasks:
+                tid = get_chain_task_id(t)
+                if tid is None:
+                    continue
+                tid_s = str(tid)
+                if tid_s in seen:
+                    continue
+
+                seen.add(tid_s)
+                pr = is_priority_task(t, highest_bounty_id=highest_id)
+                delay = random.randint(DELAY_MIN, DELAY_MAX)
+                scheduled[tid] = ScheduledClaim(task_id=tid, created_ts=now, due_ts=now + delay, priority=pr)
+
+                mf = get_min_followers(t)
+                mf_s = "none" if mf is None else str(mf)
+                tg_broadcast(
+                    f"New task spotted #{tid} (bounty ${get_bounty(t):.2f}, min_followers={mf_s}). Scheduled claim in ~{delay}s. Priority={pr}"
+                )
+
+            due_ids = [tid for tid, sc in scheduled.items() if now >= sc.due_ts]
+            for tid in sorted(due_ids):
+                sc = scheduled.pop(tid)
+
+                still_open = any(get_chain_task_id(x) == tid for x in tasks)
+                if not still_open:
+                    tg_broadcast(f"Task #{tid} was claimed by someone else before our attempt.")
+                    continue
+
+                if sc.priority:
+                    wallet_order = [0, 1]  # wallet-1 then wallet-2
+                else:
+                    pick, rr_idx = pick_wallet_for_nonpriority(rr_idx)
+                    wallet_order = [pick]
+
+                claimed = False
+                for widx in wallet_order:
+                    wname, wdir = WALLETS[widx]
+                    res = run_claim(wdir, tid)
+                    if res.get("ok"):
+                        tx = res.get("txHash")
+                        tg_broadcast(f"✅ Claimed task #{tid} with {wname}. txHash={tx}")
+                        claimed = True
+                        break
+                    else:
+                        err = res.get("error") or "claim failed"
+                        tg_broadcast(f"❌ {wname} claim #{tid} failed: {err}")
+
+                if not claimed:
+                    pass
+
+            st["seen"] = list(seen)[-5000:]
+            st["rr_idx"] = rr_idx
+            save_json(STATE_PATH, st)
+
+        except Exception as e:
+            tg_broadcast(f"auto-claimer error: {type(e).__name__}: {e}")
+
+        time.sleep(POLL_SECONDS)
+
+
+if __name__ == "__main__":
+    main()
